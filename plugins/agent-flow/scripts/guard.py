@@ -13,6 +13,7 @@ Input it cannot read or parse is denied (fail-closed). merge_gate.py stays the a
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from merge_gate import is_locked, protected  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SEPARATORS = {"&&", "||", ";", "|", "&", ";;", "|&"}
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 WRITERS = {"cp", "mv", "rm", "tee", "touch", "truncate", "dd", "install", "ln", "chmod", "rmdir"}
 GIT_WRITERS = {"rm", "mv", "checkout", "restore", "apply"}
 LOCK_FIX = ("fix the code instead; if a Verify command, CI or a repo rule is itself wrong, "
@@ -58,20 +60,45 @@ def rel(root, cwd, path):
         return None
 
 
+def split_line(text):
+    lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    out, cur = [], []
+    for tok in lex:
+        if tok in SEPARATORS:
+            out.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    out.append(cur)
+    return out
+
+
 def segments(command):
-    """Split a shell command into simple commands (lists of words). Raises ValueError on bad quoting."""
-    out = []
-    for line in command.splitlines():
-        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        cur = []
-        for tok in lex:
-            if tok in SEPARATORS:
-                out.append(cur)
-                cur = []
+    """Split a shell command into simple commands (lists of words). Raises ValueError on bad quoting.
+
+    A quoted string may span lines; `\\`-newline joins lines; heredoc bodies are still checked line by line,
+    but a body line that does not parse is data, not an error."""
+    out, pending, heredocs = [], "", []
+    for line in command.replace("\\\n", " ").splitlines():
+        if heredocs:
+            if line.strip() == heredocs[0]:
+                heredocs.pop(0)
             else:
-                cur.append(tok)
-        out.append(cur)
+                try:
+                    out += split_line(line)
+                except ValueError:
+                    pass
+            continue
+        heredocs = [m[1] for m in HEREDOC.findall(line)]  # `cat <<A <<B`: bodies follow in order
+        pending += line
+        try:
+            out += split_line(pending)
+            pending = ""
+        except ValueError:
+            pending += "\n"  # an open quote: retry with the next line
+    if pending:
+        raise ValueError("No closing quotation")
     return [s for s in out if s]
 
 
