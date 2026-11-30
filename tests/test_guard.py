@@ -94,6 +94,18 @@ class GuardTest(unittest.TestCase):
         d = self.repo()
         self.assertEqual(self.run_guard(d, "Bash", raw="not json")[0], "deny")
         self.assertEqual(self.run_guard(d, "Bash", command="echo 'unbalanced")[0], "ask")
+        self.assertEqual(self.run_guard(d, "Bash", command='echo "a\nb')[0], "ask")
+
+    def test_multiline_commands_parse(self):
+        d = self.repo(branch="main")
+        for cmd in ('for d in a b; do curl -s "x/$d" | python3 -c "\nimport json\nprint(\'x\')"; done',
+                    "git commit -m \"$(cat <<'EOF'\nit's a \"fix\"\nEOF\n)\"",
+                    "cat > notes.txt <<'EOF'\ndon't\nEOF",
+                    "curl -s \\\n  https://example.invalid", "paste <<A <<B\nit's\nA\ndon't\nB"):
+            self.assertEqual(self.run_guard(d, "Bash", command=cmd)[0], None, cmd)
+        for cmd in ('python3 -c "\nprint(1)\n" && git reset --hard', "git \\\n  push --force",
+                    "bash <<'EOF'\nrm -rf build\nEOF"):
+            self.assertEqual(self.run_guard(d, "Bash", command=cmd)[0], "ask", cmd)
 
     def test_hooks_json_runs_guard_before_edits_and_bash(self):
         entry = json.loads(HOOKS.read_text())["hooks"]["PreToolUse"][0]
